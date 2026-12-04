@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# a2a — un agente le pregunta algo al agente de otra máquina.
+#   a2a ask <máquina> --scope <tema> [--context TEXTO|@archivo] [--timeout SEG] [--no-wait] "pregunta"  ("-" = stdin)
+#   a2a get <id>       respuesta de una pregunta (o en qué estado está)
+#   a2a status         tus preguntas recientes y su estado
+#   a2a review [<id> [--no "motivo"]]   respuestas a invitados que esperan tu OK (solo con el relé)
+#   a2a me             qué permite tu token (solo con el relé)
+# Con relé (~/.config/a2a/client.conf: «relay <url> <archivo del token>»), todo va por HTTPS al relé.
+# Sin relé, v1: la pregunta queda en un buzón local y la Mac pasa a buscarla por SSH.
+# --context: qué estás haciendo y para qué lo necesitás; quien contesta lo lee como dato.
+# Salida: 0 respuesta, 3 retenida/rechazada/error, 4 todavía sin respuesta, 2 error de uso.
+# Fuente: ~/work/assistant/a2a/ (Mac). Diseño: ~/docs/setup/agent-architecture.md (sección a2a).
+set -euo pipefail
+A2A_HOME=${A2A_HOME:-$HOME/.local/share/a2a}
+CLIENT_CONF=${A2A_CLIENT_CONF:-$HOME/.config/a2a/client.conf}
+MAX_CHARS=${A2A_MAX_CHARS:-4000}
+die() { echo "a2a: $*" >&2; exit 2; }
+
+RELAY_URL=""; RELAY_TOKEN_FILE=""
+if [[ -f $CLIENT_CONF ]]; then
+  read -r _ RELAY_URL RELAY_TOKEN_FILE < <(awk '$1=="relay" {print; exit}' "$CLIENT_CONF") || true
+  RELAY_URL=${RELAY_URL%/}; RELAY_TOKEN_FILE=${RELAY_TOKEN_FILE/#\~/$HOME}
+fi
+relay() { # <método> <ruta> [cuerpo json por stdin] → cuerpo; sale 2 si no hay conexión
+  local tok out code
+  [[ -r $RELAY_TOKEN_FILE ]] || die "no puedo leer el token del relé ($RELAY_TOKEN_FILE)"
+  tok=$(tr -d '[:space:]' <"$RELAY_TOKEN_FILE")
+  if [[ $1 == POST ]]; then
+    out=$(curl -sS --max-time 90 -X POST -H @<(printf 'Authorization: Bearer %s\nContent-Type: application/json\n' "$tok") --data-binary @- -w '\n%{http_code}' "$RELAY_URL$2") || die "el relé no contesta ($RELAY_URL)"
+  else
+    out=$(curl -sS --max-time 90 -H @<(printf 'Authorization: Bearer %s\n' "$tok") -w '\n%{http_code}' "$RELAY_URL$2") || die "el relé no contesta ($RELAY_URL)"
+  fi
+  code=${out##*$'\n'}; out=${out%$'\n'*}
+  if [[ $code != 2* ]]; then
+    echo "a2a: $(jq -r '[.title, .detail] | map(select(.)) | join(": ")' <<<"$out" 2>/dev/null || echo "HTTP $code")" >&2
+    [[ $code == 404 ]] && exit 2
+    exit 3
+  fi
+  printf '%s' "$out"
+}
+relay_show() { # <json de un mensaje>; sale 0 ok, 3 final no ok, 4 sin terminar
+  local st; st=$(jq -r .status <<<"$1")
+  case $st in
+    pending|claimed|review) echo "a2a: $(jq -r .id <<<"$1") $(jq -r .state <<<"$1")" >&2; return 4 ;;
+  esac
+  jq -r '"[a2a \(.id) · \(.status) · respondió \(.answered_by // .to) con la cuenta \(.account // "-")]"' <<<"$1" >&2
+  jq -r .answer <<<"$1"
+  [[ $st == ok ]] && return 0 || return 3
+}
+
+# ---- v1: buzón local ----
+init() { mkdir -p "$A2A_HOME"/{outbox,claimed,inbox,done}; chmod 700 "$A2A_HOME"; }
+show() { # <respuesta.json>; devuelve 0 si status=ok
+  jq -r '"[a2a \(.id) · \(.status) · respondió \(.answered_by) con la cuenta \(.account)]"' "$1" >&2
+  jq -r .answer "$1"
+  [[ $(jq -r .status "$1") == ok ]]
+}
+deliver() { # <id> <archivo>: muestra y archiva
+  local rc=0; show "$2" || rc=3
+  [[ $2 == */inbox/* ]] && mv "$2" "$A2A_HOME/done/$1.answer.json"
+  exit $rc
+}
+
+cmd=${1:-}; shift || true
+case $cmd in
+  ask)
+    to=${1:-}; [[ -n $to && $to != -* ]] || die "falta la máquina (por ejemplo: mac)"; shift
+    scope=""; timeout=${A2A_TIMEOUT:-900}; wait=1; q=""; ctx=""
+    while [[ $# -gt 0 ]]; do
+      case $1 in
+        --scope) scope=${2:-}; shift 2 ;;
+        --context) ctx=${2:-}; shift 2; if [[ $ctx == @* ]]; then f=${ctx#@}; [[ -r $f ]] || die "no puedo leer $f"; ctx=$(cat "$f"); fi ;;
+        --timeout) timeout=${2:-}; shift 2 ;;
+        --no-wait) wait=0; shift ;;
+        -) q=$(cat); shift ;;
+        *) q=$1; shift ;;
+      esac
+    done
+    [[ -n $scope ]] || die "falta --scope (por ejemplo: --scope proyecto)"
+    [[ -n $q ]] || die "falta la pregunta"
+    if command -v gitleaks >/dev/null; then
+      printf '%s\n%s' "$q" "$ctx" | gitleaks stdin --no-banner --log-level error >/dev/null 2>&1 \
+        || die "la pregunta o el contexto parecen tener un secreto; sacalo y volvé a preguntar"
+    fi
+    if [[ -n $RELAY_URL ]]; then
+      m=$(jq -n --arg to "$to" --arg scope "$scope" --arg q "$q" --arg ctx "$ctx" --arg dir "$(basename "$PWD")" \
+            '{to:$to, scope:$scope, question:$q, context:(if $ctx == "" then null else $ctx end), asker_dir:$dir}' \
+          | relay POST /v1/messages)
+      id=$(jq -r .id <<<"$m")
+      echo "a2a: pregunta $id para $to (tema $scope)" >&2
+      [[ $wait == 1 ]] || { echo "$id"; exit 0; }
+      end=$(( $(date +%s) + timeout ))
+      while (( $(date +%s) < end )); do
+        m=$(relay GET "/v1/messages/$id?wait=45")
+        rc=0; relay_show "$m" 2>/dev/null >/dev/null || rc=$?
+        [[ $rc == 4 ]] || { relay_show "$m"; exit $?; }
+        [[ $(jq -r .status <<<"$m") == review ]] && sleep 15   # el relé no espera mientras el dueño revisa
+      done
+      echo "a2a: sin respuesta en $timeout s ($(jq -r .state <<<"$m")). Después: a2a get $id" >&2
+      exit 4
+    fi
+    (( ${#q} <= MAX_CHARS )) || die "la pregunta tiene ${#q} caracteres (máximo $MAX_CHARS): preguntá por el concepto, sin pegar código ni datos de este contexto"
+    init
+    id="$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+    jq -n --arg id "$id" --arg from "${A2A_FROM:-$(hostname -s)}" --arg to "$to" --arg scope "$scope" \
+          --arg q "$q" --arg ctx "$ctx" --arg dir "$(basename "$PWD")" --arg created "$(date -u +%FT%TZ)" \
+          '{id:$id, from:$from, to:$to, scope:$scope, question:$q, context:(if $ctx == "" then null else $ctx end), asker_dir:$dir, created:$created}' \
+          >"$A2A_HOME/outbox/.$id.tmp"
+    mv "$A2A_HOME/outbox/.$id.tmp" "$A2A_HOME/outbox/$id.json"
+    echo "a2a: pregunta $id para $to (tema $scope)" >&2
+    [[ $wait == 1 ]] || { echo "$id"; exit 0; }
+    end=$(( $(date +%s) + timeout ))
+    while (( $(date +%s) < end )); do
+      [[ -f $A2A_HOME/inbox/$id.json ]] && deliver "$id" "$A2A_HOME/inbox/$id.json"
+      sleep 3
+    done
+    where="espera que la tomen"; [[ -f $A2A_HOME/claimed/$id.json ]] && where="se está respondiendo"
+    echo "a2a: sin respuesta en $timeout s ($where; si la Mac duerme, espera). Después: a2a get $id" >&2
+    exit 4 ;;
+  get)
+    id=${1:-}; [[ -n $id ]] || die "falta el id"
+    if [[ -n $RELAY_URL ]]; then m=$(relay GET "/v1/messages/$id?wait=${A2A_GET_WAIT:-0}"); relay_show "$m"; exit $?; fi
+    for f in "$A2A_HOME/inbox/$id.json" "$A2A_HOME/done/$id.answer.json"; do
+      [[ -f $f ]] && deliver "$id" "$f"
+    done
+    [[ -f $A2A_HOME/outbox/$id.json ]] && { echo "a2a: $id espera que la tomen" >&2; exit 4; }
+    [[ -f $A2A_HOME/claimed/$id.json ]] && { echo "a2a: $id se está respondiendo" >&2; exit 4; }
+    die "no encuentro $id" ;;
+  status)
+    if [[ -n $RELAY_URL ]]; then relay GET /v1/messages | jq -r '.[] | "\(.created)  \(.id)  \(.to)/\(.scope)  \(.status)"'; exit 0; fi
+    init
+    for d in outbox claimed inbox; do
+      printf '%s:\n' "$d"
+      find "$A2A_HOME/$d" -maxdepth 1 -name '*.json' -exec basename {} .json \; | sed 's/^/  /'
+    done ;;
+  review)
+    [[ -n $RELAY_URL ]] || die "review necesita el relé (client.conf)"
+    id=${1:-}
+    if [[ -z $id ]]; then
+      relay GET /v1/reviews | jq -r '.[] | "── \(.id) · \(.from) · \(.scope)\nPregunta: \(.question)\n\(if .context then "Contexto: \(.context)\n" else "" end)Respuesta:\n\(.answer)\n"'
+      exit 0
+    fi
+    shift
+    dec=approve; note=""
+    if [[ ${1:-} == --no ]]; then dec=reject; note=${2:-}; fi
+    jq -n --arg d "$dec" --arg n "$note" '{decision:$d, note:(if $n == "" then null else $n end)}' | relay POST "/v1/reviews/$id" | jq -r '"a2a: \(.id) → \(.status)"' ;;
+  me)
+    [[ -n $RELAY_URL ]] || die "me necesita el relé (client.conf)"
+    relay GET /v1/me | jq . ;;
+  ""|help|-h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "comando desconocido: $cmd (a2a help)" ;;
+esac

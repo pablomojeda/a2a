@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# a2a-git — git de solo lectura para el agente que contesta a2a. Lo llama tools-mcp.ts (el MCP que el courier
+# le da al agente en lugar de la consola) con --conf <archivo de la pregunta>/git.conf. La consola nunca se
+# habilita: Claude Code aprobaría solo git log, ls o cat y saltearía las exclusiones del invitado.
+#   a2a-git --conf <git.conf> <repo> <subcomando> [opciones]    <repo>: raíz de un repo dentro de la carpeta del tema
+# git.conf: «mode owner|guest», «root <carpeta del tema>», «ignore <ruta relativa>» (una por línea).
+#   owner: log, show, diff, blame, shortlog, status, ls-files, branch (listar), remote -v, describe, rev-parse.
+#   guest: solo log, con salida fija (hash, fecha y título), opciones de una lista cerrada y sin lo excluido.
+set -uo pipefail
+die() { printf 'a2a-git: %s\n' "$*" >&2; exit 2; }
+[[ ${1:-} == --conf && -f ${2:-} ]] || die "falta --conf"
+conf=$2; shift 2
+mode=$(awk '$1=="mode" {print $2; exit}' "$conf")
+root=$(awk '$1=="root" {sub(/^root[ \t]+/, ""); print; exit}' "$conf")
+[[ $mode == owner || $mode == guest ]] || die "modo inválido"
+root=$(cd "$root" 2>/dev/null && pwd -P) || die "carpeta del tema inexistente"
+ignores=(); while IFS= read -r l; do ignores+=("${l%/}"); done < <(awk '$1=="ignore" {print $2}' "$conf")
+
+usage() { die "uso: git <repo> <subcomando> [opciones]  (repo relativo a la carpeta del tema, por ejemplo code/<nombre>)"; }
+[[ $# -ge 2 ]] || usage
+repo_arg=$1 sub=$2; shift 2
+case $repo_arg in /*) cand=$repo_arg ;; *) cand=$root/$repo_arg ;; esac
+repo=$(cd "$cand" 2>/dev/null && pwd -P) || die "no existe: $repo_arg"
+[[ $repo == "$root" || $repo == "$root"/* ]] || die "fuera de la carpeta del tema: $repo_arg"
+top=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || die "no es un repo git: $repo_arg"
+[[ $(cd "$top" && pwd -P) == "$repo" ]] || die "pasá la raíz del repo, no una subcarpeta: $repo_arg"
+rel=${repo#"$root"}; rel=${rel#/}
+
+# Lo excluido: el repo no puede estar dentro, y lo que esté dentro del repo sale de la salida.
+excludes=()
+for ig in ${ignores[@]+"${ignores[@]}"}; do
+  [[ $rel == "$ig" || $rel == "$ig"/* ]] && die "no habilitado: $repo_arg"
+  [[ -z $rel ]] && excludes+=(":(exclude)$ig") && continue
+  [[ $ig == "$rel"/* ]] && excludes+=(":(exclude)${ig#"$rel"/}")
+done
+
+g() { GIT_PAGER=cat GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 exec git -C "$repo" --no-pager \
+        -c core.fsmonitor=false -c diff.external= -c core.pager=cat "$@"; }
+
+if [[ $mode == guest ]]; then
+  [[ $sub == log ]] || die "solo «log» está habilitado"
+  opts=() paths=() count="" seen_dd=""
+  while [[ $# -gt 0 ]]; do
+    a=$1; shift
+    if [[ -n $seen_dd ]]; then
+      [[ $a != /* && $a != *..* && $a != :* ]] || die "ruta inválida: $a"
+      for ig in ${ignores[@]+"${ignores[@]}"}; do
+        full=${rel:+$rel/}${a%/}; [[ $full == "$ig" || $full == "$ig"/* ]] && die "no habilitado: $a"
+      done
+      paths+=("$a"); continue
+    fi
+    case $a in
+      --) seen_dd=1 ;;
+      -n) [[ ${1:-} =~ ^[0-9]+$ ]] || die "-n necesita un número"; count=$1; shift ;;
+      -[0-9]*) [[ ${a#-} =~ ^[0-9]+$ ]] || die "opción no habilitada: $a"; count=${a#-} ;;
+      --max-count=*) [[ ${a#*=} =~ ^[0-9]+$ ]] || die "número inválido"; count=${a#*=} ;;
+      --since=*|--until=*|--after=*|--before=*|--grep=*) opts+=("$a") ;;
+      -i|--regexp-ignore-case|--all|--stat|--name-only|--name-status|--follow|--no-merges|--merges|--first-parent|--reverse) opts+=("$a") ;;
+      -*) die "opción no habilitada: $a (sí: -n N, --since=, --until=, --grep=, -i, --all, --stat, --name-only, --name-status, --follow, --no-merges, --first-parent, --reverse, -- <rutas>)" ;;
+      *) [[ $a =~ ^[A-Za-z0-9._/@{}~^-]+$ ]] || die "rama o commit inválido: $a"; opts+=("$a") ;;
+    esac
+  done
+  count=${count:-50}; (( count > 300 )) && count=300
+  if [[ ${#excludes[@]} -gt 0 ]]; then
+    [[ ${#paths[@]} -gt 0 ]] || paths=(.)
+    paths+=("${excludes[@]}")
+  fi
+  g log --no-ext-diff --no-textconv --date=short '--format=%h %ad %s' -n "$count" ${opts[@]+"${opts[@]}"} -- ${paths[@]+"${paths[@]}"}
+fi
+
+# owner
+case $sub in
+  log|show|diff|blame|shortlog|status|ls-files|describe|rev-parse|rev-list) ;;
+  branch)
+    for a in "$@"; do case $a in
+      -a|--all|-r|--remotes|-v|-vv|--verbose|--show-current|--no-color|--merged|--no-merged|--contains|--merged=*|--no-merged=*|--contains=*|--sort=*|--format=*|--points-at=*) ;;
+      *) die "branch solo lista: opción no habilitada $a" ;; esac; done ;;
+  remote) for a in "$@"; do [[ $a == -v || $a == --verbose ]] || die "remote solo con -v"; done ;;
+  *) die "subcomando no habilitado: $sub (sí: log, show, diff, blame, shortlog, status, ls-files, branch, remote -v, describe, rev-parse, rev-list)" ;;
+esac
+for a in "$@"; do case $a in
+  --output|--output=*|--ext-diff|--no-index|--exec-path*|--git-dir*|--work-tree*|--namespace*|-c|--config-env*|-O*|--open-files-in-pager*|--upload-pack*|--receiver-pack*)
+    die "opción no habilitada: $a" ;; esac; done
+extra=(); [[ $sub == log || $sub == show || $sub == diff ]] && extra=(--no-ext-diff)
+g "$sub" ${extra[@]+"${extra[@]}"} "$@"

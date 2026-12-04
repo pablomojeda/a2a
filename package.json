@@ -1,0 +1,14 @@
+{
+  "name": "a2a",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test && bash test/a2a.test.sh",
+    "typecheck": "tsc --noEmit -p .",
+    "relay": "bun relay/server.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5"
+  }
+}

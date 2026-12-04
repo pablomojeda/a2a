@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(./**)",
+      "Grep",
+      "Glob"
+    ],
+    "deny": [
+      "Bash",
+      "Edit",
+      "Write",
+      "WebFetch",
+      "WebSearch",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(**/credentials*)",
+      "Read(**/*secret*)",
+      "Read(**/*token*)",
+      "Read(**/.mcp.json*)",
+      "Read(**/opencode.json*)",
+      "Read(**/.claude/**)",
+      "Read(**/node_modules/**)"
+    ]
+  }
+}

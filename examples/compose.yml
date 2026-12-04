@@ -1,0 +1,48 @@
+# Ejemplo: el relé detrás de caddy-docker-proxy (https://github.com/lucaslorentz/caddy-docker-proxy).
+# Cambiá el dominio, la ruta del checkout y la red de ingreso. El código se monta en solo lectura desde un
+# checkout de este repo; después de un git pull, `docker compose up -d --force-recreate`.
+services:
+  relay:
+    image: oven/bun:1.3-alpine
+    container_name: a2a-relay
+    user: "1000:1000"
+    working_dir: /app
+    command: ["bun", "server.ts"]
+    environment:
+      A2A_DB: /home/bun/app/a2a.db
+      A2A_TRUST_PROXY: "1"
+      A2A_OWNER: "Ana"                    # el nombre que ven los invitados
+      PORT: "8080"
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0"
+    volumes:
+      - /srv/a2a/relay:/app:ro            # checkout de este repo, carpeta relay/
+      - a2a_relay_data:/home/bun/app      # la base; la primera vez: chown 1000:1000
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 128
+    networks: [a2a_ingress]
+    labels:
+      caddy: a2a.example.dev
+      caddy_ingress_network: a2a_ingress
+      caddy.reverse_proxy: "{{upstreams 8080}}"
+      caddy.log: ""
+      caddy.log.output: file /data/access.log
+      # /mcp/<token> lleva la clave en la ruta: el registro de acceso la tapa.
+      caddy.log.format: filter
+      caddy.log.format.request>uri: regexp ^/mcp/[^/?]+ /mcp/***
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  a2a_relay_data:
+
+networks:
+  a2a_ingress:
+    external: true    # docker network create --internal a2a_ingress, conectada a Caddy
