@@ -5,6 +5,8 @@
 #   a2a status         tus preguntas recientes y su estado
 #   a2a review [<id> [--no "motivo"]]   respuestas a invitados que esperan tu OK (solo con el relé)
 #   a2a me             qué permite tu token (solo con el relé)
+#   a2a rate <id> <1-5> ["comentario"]  si la respuesta te sirvió (queda para la auditoría)
+#   a2a audit [--days N] [--from quien] [--jsonl] [<id>]  calidad de las respuestas (en la máquina que contesta)
 # Con relé (~/.config/a2a/client.conf: «relay <url> <archivo del token>»), todo va por HTTPS al relé.
 # Sin relé, v1: la pregunta queda en un buzón local y la Mac pasa a buscarla por SSH.
 # --context: qué estás haciendo y para qué lo necesitás; quien contesta lo lee como dato.
@@ -147,6 +149,16 @@ case $cmd in
   me)
     [[ -n $RELAY_URL ]] || die "me necesita el relé (client.conf)"
     relay GET /v1/me | jq . ;;
-  ""|help|-h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+  rate)
+    [[ -n $RELAY_URL ]] || die "rate necesita el relé (client.conf)"
+    id=${1:-}; r=${2:-}
+    [[ -n $id && $r =~ ^[1-5]$ ]] || die 'uso: a2a rate <id> <1-5> ["comentario"]  (1 = no sirvió, 5 = resolvió)'
+    jq -n --argjson r "$r" --arg c "${3:-}" '{rating:$r, comment:(if $c == "" then null else $c end)}' \
+      | relay POST "/v1/messages/$id/rating" | jq -r '"a2a: \(.id) → \(.rating)/5"' ;;
+  audit)
+    self=$0
+    while [[ -L $self ]]; do l=$(readlink "$self"); [[ $l == /* ]] && self=$l || self=$(dirname "$self")/$l; done
+    exec bun "$(cd "$(dirname "$self")" && pwd)/audit.ts" "$@" ;;
+  ""|help|-h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "comando desconocido: $cmd (a2a help)" ;;
 esac

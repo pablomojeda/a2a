@@ -250,3 +250,63 @@ describe("MCP", () => {
     expect((await (await mcp(ana, "tools/call", { name: "rm" })).json() as J).error.code).toBe(-32602);
   });
 });
+
+describe("auditoría", () => {
+  const done = async (t: string, b: Record<string, unknown>) => {
+    const m = await (await ask(t, b)).json() as J;
+    await claim(); await answer(m.id);
+    return m.id as string;
+  };
+  test("quien preguntó califica su respuesta, por API o por MCP; nadie más", async () => {
+    const id = await done(laptop, { to: "mac", scope: "proyecto", question: "¿cómo?" });
+    expect((await call(laptop, "POST", `/v1/messages/${id}/rating`, { rating: 4, comment: "faltó un ejemplo" })).status).toBe(200);
+    expect(store.get(id)!.rating).toBe(4);
+    expect(store.get(id)!.rating_note).toBe("faltó un ejemplo");
+    expect((await call(otro, "POST", `/v1/messages/${id}/rating`, { rating: 1 })).status).toBe(404);
+    expect((await call(laptop, "POST", `/v1/messages/${id}/rating`, { rating: 6 })).status).toBe(422);
+    expect((await call(laptop, "POST", `/v1/messages/${id}/rating`, { rating: 2.5 })).status).toBe(422);
+    const tools = (await (await mcp(otro, "tools/list")).json() as J).result.tools.map((t: J) => t.name);
+    expect(tools).toContain("rate_answer");
+    const gid = await done(otro, { scope: "proyecto", question: "¿y?" });
+    const r = await (await mcp(otro, "tools/call", { name: "rate_answer", arguments: { id: gid, rating: 2, comment: "  no era eso  " } })).json() as J;
+    expect(r.result.isError).toBeUndefined();
+    expect(store.get(gid)!.rating_note).toBe("no era eso");
+    const bad = await (await mcp(ana, "tools/call", { name: "rate_answer", arguments: { id: gid, rating: 5 } })).json() as J;
+    expect(bad.result.isError).toBe(true);
+    expect(store.get(gid)!.rating).toBe(2);
+  });
+  test("no se califica lo que todavía no tiene respuesta", async () => {
+    const m = await (await ask(laptop, { to: "mac", scope: "proyecto", question: "¿espera?" })).json() as J;
+    expect((await call(laptop, "POST", `/v1/messages/${m.id}/rating`, { rating: 3 })).status).toBe(422);
+  });
+  test("la revisión guarda quién, cuándo y el motivo", async () => {
+    const m = await (await ask(ana, { scope: "precios", question: "¿precio?" })).json() as J;
+    await claim(); await answer(m.id);
+    await call(laptop, "POST", `/v1/reviews/${m.id}`, { decision: "reject", note: "nombra un cliente" });
+    const g = store.get(m.id)!;
+    expect([g.status, g.reviewed_by, g.review_note]).toEqual(["refused", "laptop", "nombra un cliente"]);
+    expect(g.reviewed_at).toBeTruthy();
+  });
+  test("solo un dueño audita, y la auditoría no trae el texto", async () => {
+    const id = await done(otro, { scope: "proyecto", question: "secreto de la pregunta" });
+    expect((await call(otro, "GET", "/v1/audit")).status).toBe(403);
+    const rows = await (await call(laptop, "GET", "/v1/audit?days=7")).json() as J;
+    const row = rows.find((r: J) => r.id === id);
+    expect(row.sender).toBe("otro");
+    expect(row.q_chars).toBe("secreto de la pregunta".length);
+    expect(JSON.stringify(rows)).not.toContain("secreto de la pregunta");
+    expect(JSON.stringify(rows)).not.toContain("respuesta");
+  });
+  test("una base de la versión anterior gana las columnas nuevas", () => {
+    const { Database } = require("bun:sqlite");
+    const path = `${require("node:os").tmpdir()}/a2a-old-${process.pid}.db`;
+    const old = new Database(path, { create: true });
+    old.run(`CREATE TABLE messages (id TEXT PRIMARY KEY, sender TEXT, sender_kind TEXT, target TEXT, kind TEXT, scope TEXT, question TEXT, context TEXT,
+             asker_dir TEXT, status TEXT, answer TEXT, account TEXT, answered_by TEXT, ip TEXT, created TEXT, claimed_at TEXT, answered_at TEXT, reviewed_by TEXT, purged TEXT)`);
+    old.close();
+    const s = new Store(path);
+    const cols = s.db.query(`PRAGMA table_info(messages)`).all().map((c: J) => c.name);
+    expect(cols).toEqual(expect.arrayContaining(["reviewed_at", "review_note", "rating", "rating_note", "rated_at"]));
+    s.db.close(); require("node:fs").rmSync(path, { force: true });
+  });
+});

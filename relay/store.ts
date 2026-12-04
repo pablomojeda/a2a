@@ -36,7 +36,15 @@ export interface Message {
   created: string;
   claimed_at: string | null;
   answered_at: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  rating: number | null; // 1-5, from the asker: whether the answer helped
+  rating_note: string | null;
+  rated_at: string | null;
 }
+/** What an owner sees in the audit: metadata only, never the question or the answer. */
+export type AuditRow = Omit<Message, "question" | "context" | "answer" | "asker_dir"> & { purged: string | null; q_chars: number | null };
 type PrincipalRow = Omit<Principal, "scopes" | "can_answer"> & { scopes: string; can_answer: number; token_hash: string; created: string };
 export type Status = "pending" | "claimed" | "review" | "ok" | "held" | "refused" | "error";
 export const FINAL: Status[] = ["ok", "held", "refused", "error"];
@@ -93,6 +101,10 @@ export class Store {
       CREATE INDEX IF NOT EXISTS messages_target_status ON messages (target, status, created);
       CREATE INDEX IF NOT EXISTS messages_sender ON messages (sender, created);
     `);
+    // Columns added after the first version: an existing database gets them here.
+    const have = new Set(this.db.query<{ name: string }, []>(`PRAGMA table_info(messages)`).all().map((c) => c.name));
+    for (const [col, type] of [["reviewed_at", "TEXT"], ["review_note", "TEXT"], ["rating", "INTEGER"], ["rating_note", "TEXT"], ["rated_at", "TEXT"]] as const)
+      if (!have.has(col)) this.db.run(`ALTER TABLE messages ADD COLUMN ${col} ${type}`);
   }
 
   // ---- principals ----
@@ -229,14 +241,33 @@ export class Store {
       const m = this.get(id);
       if (!m || m.status !== "review") return null;
       if (approve) {
-        this.db.query(`UPDATE messages SET status = 'ok', reviewed_by = $by WHERE id = $id`).run({ by, id });
+        this.db.query(`UPDATE messages SET status = 'ok', reviewed_by = $by, reviewed_at = $t, review_note = $note WHERE id = $id`)
+          .run({ by, t: now(), note: note ?? null, id });
         this.db.query(`UPDATE principals SET review_left = max(review_left - 1, 0) WHERE name = $n`).run({ n: m.sender });
       } else {
         const txt = "La respuesta no se aprobó." + (note ? ` Nota: ${note}` : "");
-        this.db.query(`UPDATE messages SET status = 'refused', answer = $a, reviewed_by = $by WHERE id = $id`).run({ a: txt, by, id });
+        this.db.query(`UPDATE messages SET status = 'refused', answer = $a, reviewed_by = $by, reviewed_at = $t, review_note = $note WHERE id = $id`)
+          .run({ a: txt, by, t: now(), note: note ?? null, id });
       }
       return this.get(id);
     })();
+  }
+  /** The asker's verdict on a finished answer (1 = did not help, 5 = solved it); a new one replaces the last. */
+  rate(id: string, sender: string, rating: number, note: string | null): Message | "not-found" | "not-final" {
+    const m = this.get(id);
+    if (!m || m.sender !== sender) return "not-found";
+    if (!FINAL.includes(m.status)) return "not-final";
+    this.db.query(`UPDATE messages SET rating = $r, rating_note = $n, rated_at = $t WHERE id = $id`).run({ r: rating, n: note, t: now(), id });
+    return this.get(id)!;
+  }
+  /** Every message created since `since` (ISO), newest first, without its text. */
+  audit(since: string): AuditRow[] {
+    return this.db
+      .query<AuditRow, { s: string }>(
+        `SELECT id, sender, sender_kind, target, kind, scope, status, account, answered_by, created, claimed_at, answered_at,
+                reviewed_by, reviewed_at, review_note, rating, rating_note, rated_at, purged, length(question) AS q_chars
+         FROM messages WHERE created >= $s ORDER BY created DESC`)
+      .all({ s: since });
   }
   /** Drops the text of finished messages: guests after guestDays, owners after ownerDays. Metadata stays. */
   purge(guestDays = 7, ownerDays = 14): number {

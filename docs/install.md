@@ -16,7 +16,7 @@ Orden sugerido:
 6. Probar de punta a punta.
 
 Requisitos de la máquina que contesta:
-- Claude Code con la sesión iniciada;
+- Claude Code reciente, con la opción `--restricted`, y la sesión iniciada;
 - `bun`, `jq`, `curl`, `git` y `gitleaks`.
 
 ## 1. Probar en local (sin dominio ni Docker)
@@ -172,7 +172,7 @@ Qué puede hacer el agente que contesta (lo arma `a2a-courier` en cada pregunta)
 Registros, en `~/.local/state/a2a/`:
 - `courier.log`: errores; en Linux están en `journalctl --user -u a2a-courier`.
 - `log.tsv`: una línea por pregunta.
-- `archive/<id>/`: la pregunta, la respuesta, los permisos y la configuración de git de cada una.
+- `archive/<id>/`: la pregunta, la respuesta, los permisos, la configuración de git, `run.json` (costo, tiempo, turnos, modelo y permisos negados) y `transcript.jsonl.gz` (la conversación entera del agente). No vence: borrala a mano si hace falta.
 
 ## 5. Cliente (las máquinas del dueño)
 
@@ -185,6 +185,8 @@ Comandos:
 - `a2a status`
 - `a2a review [<id> [--no "motivo"]]`
 - `a2a me`
+- `a2a rate <id> <1-5> ["comentario"]`: si te sirvió la respuesta.
+- `a2a audit`: calidad de las respuestas (ver «Operar»).
 
 ## 6. Probar de punta a punta
 
@@ -206,6 +208,11 @@ Comandos:
   - `a2a review <id>` entrega una;
   - `--no "motivo"` la rechaza;
   - para que se entreguen sin revisión: `token set <invitado> --review 0`.
+- **Auditar la calidad**, en la máquina que contesta: junta su archivo con lo que guarda el relé (estado final, revisión con su motivo y la nota de quien preguntó, de 1 a 5).
+  - `a2a audit [--days N] [--from <quien>]`: tabla con estado, segundos, turnos, costo y nota por pregunta, y un resumen. El resumen incluye costo total y por respuesta, notas bajas, respuestas sin «Fuentes:» y respuestas con permisos negados.
+  - `a2a audit <id>`: una respuesta en detalle, con cada herramienta que usó el agente y los archivos que leyó.
+  - `a2a audit --jsonl`: una línea por pregunta con los textos, para evaluarlas después con otro modelo o a mano.
+  - Los invitados dan su nota con la herramienta `rate_answer` del conector; vos, con `a2a rate`.
 - **Estado del relé:** `docker logs --tail 50 a2a-relay` o `journalctl -u a2a-relay -n 50`. Son líneas JSON, sin el texto de las preguntas ni tokens.
 - **Base:** el archivo `a2a.db`. Para copiarla en caliente, corré `VACUUM INTO` de SQLite con bun. Por ejemplo, con Docker:
   ```bash

@@ -52,6 +52,7 @@ Herramientas del conector:
 - `ask(question, context)`: manda la pregunta y espera hasta unos 45 segundos. Si no hay respuesta todavía, devuelve un id.
 - `get_answer(id)`: busca la respuesta de ese id (espera hasta unos 45 segundos). Llamala de nuevo si todavía no está.
 - `my_access()`: temas habilitados, límites y cuántas respuestas revisa el dueño antes de entregarlas.
+- `rate_answer(id, rating, comment)`: si la respuesta le sirvió a la persona (1 a 5), para que el dueño mejore el agente.
 
 Reglas:
 - **Una pregunta concreta por vez.** «¿Cómo maneja el asistente los reintentos de herramientas y el estado entre pasos?» funciona mejor que «contame todo el asistente».
@@ -62,6 +63,7 @@ Reglas:
 - **Sin respuesta todavía:** si la máquina que contesta está dormida, la pregunta espera en cola, a veces horas. Avisale a la persona, seguí con otra cosa y volvé con `get_answer(id)` más tarde.
 - **«esperando que … la revise»:** las primeras respuestas las aprueba el dueño antes de entregarlas. Consultá más tarde.
 - **`[held]`, `[refused]` o `[error]`:** se retuvo (tenía algo que no debe salir), el tema no está habilitado o falló. No insistas con la misma pregunta: reformulala o avisale a la persona.
+- **Si la persona dice si le sirvió** («perfecto», «no era eso»), registralo con `rate_answer`, con un comentario corto si dijo qué faltó. No se lo preguntes cada vez.
 
 Si la persona usa esto seguido, puede subir la skill [`guest/skill/a2a-ask`](guest/skill/a2a-ask/SKILL.md) (comprimida como zip) en **Settings → Capabilities → Skills**, para que Claude sepa cuándo preguntar sin que se lo pidan. Es opcional.
 
@@ -79,7 +81,7 @@ Reiniciá Claude Code y probá: «usá el conector a2a: ¿qué acceso tengo?».
 
 - El agente lee lo que el dueño habilitó, salvo las carpetas que excluye, y ve los títulos de los commits, no su contenido. Si una pregunta toca algo excluido, la respuesta lo dice.
 - Las primeras respuestas las puede revisar el dueño antes de entregarlas. Cada respuesta pasa por un filtro de secretos y de datos internos; si detecta algo, la retiene.
-- El dueño ve tus preguntas, tu contexto y las respuestas. El relé guarda el texto 7 días después de la respuesta y después lo borra; quedan solo la fecha y el estado.
+- El dueño ve tus preguntas, tu contexto, las respuestas y tus notas. El relé guarda el texto 7 días y después lo borra; quedan la fecha, el estado y la nota. La máquina que contesta guarda una copia completa (pregunta, respuesta y lo que leyó el agente) para revisar la calidad de las respuestas.
 
 ---
 
@@ -88,11 +90,13 @@ Reiniciá Claude Code y probá: «usá el conector a2a: ¿qué acceso tengo?».
 Piezas:
 - **`relay/`**: el relé, un servidor HTTPS siempre prendido (Bun + SQLite). Tokens de dueño (tus máquinas, sin límites) y de invitado (temas fijos, topes opcionales, revisión de las primeras respuestas, vencimiento). API `/v1` y MCP en `/mcp` (token en `Authorization: Bearer`) o en `/mcp/<token>`, para clientes que solo aceptan una URL. Administración: `bun relay/admin.ts token add|list|rotate|revoke|set`.
 - **`a2a-courier`**: corre cada 20 s en la máquina que contesta, toma preguntas del relé y las contesta con `claude -p` en la carpeta del tema.
-- **`a2a`**: el cliente de línea de comandos para tus máquinas (`ask`, `get`, `status`, `review`, `me`).
+- **`a2a`**: el cliente de línea de comandos para tus máquinas (`ask`, `get`, `status`, `review`, `me`, `rate`, `audit`).
 
 Seguridad del lado que contesta:
 - **Sin consola.** Con Bash habilitado aunque sea para un solo comando, Claude Code aprueba solo sus comandos «de solo lectura» (`git log`, `ls`, `cat`), y eso saltearía las exclusiones. git y glab llegan por un MCP local (`tools-mcp.ts` → `a2a-git`) que valida cada argumento.
 - **Invitados:** leen solo la carpeta del tema, menos lo excluido (reglas `deny` y, además, en el prompt), y ven solo hash, fecha y título de los commits.
+- **Sin el contexto personal del dueño:** el agente corre con `--restricted`, sin los settings, hooks, CLAUDE.md global ni memoria de la cuenta.
 - **Filtros:** cada respuesta pasa por gitleaks; las de invitados, también por un filtro de IPs, correos, hosts internos y patrones propios.
+- **Auditoría:** cada respuesta deja en la máquina que contesta su costo, tiempo, turnos y la conversación entera del agente; `a2a audit` lo junta con la revisión y la nota de quien preguntó.
 
 Instalación y operación: [docs/install.md](docs/install.md). Empieza con una prueba en local de 10 minutos, sin dominio. Después sigue el relé, con Docker y caddy-docker-proxy o con systemd y Caddy; el courier, en macOS o Linux; el cliente, y una prueba de punta a punta. Configuración de ejemplo: [`examples/`](examples/). Pruebas: `bun test` (relé) y `bash test/a2a.test.sh` (cliente, courier, permisos y herramientas; sin red ni Claude).

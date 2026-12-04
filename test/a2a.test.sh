@@ -125,7 +125,9 @@ mkdir -p "$T/bin"; cat >"$T/bin/claude-account" <<'EOF'
 cat >/dev/null; out=$ARGS_OUT
 printf '%s\n' "$@" >"$out.args"; pwd >"$out.pwd"
 while [[ $# -gt 0 ]]; do [[ $1 == --settings ]] && cp "$2" "$out.settings"; shift; done
-echo "respuesta real"
+echo '{"type":"system","subtype":"init","tools":["Read"]}'
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"README.md"}}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"num_turns":2,"duration_ms":1500,"total_cost_usd":0.012,"permission_denials":[],"result":"respuesta real"}'
 EOF
 chmod +x "$T/bin/claude-account"
 mcp '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ask","arguments":{"question":"¿y la DB?"}}}' >/dev/null & bg=$!; sleep 2
@@ -134,6 +136,17 @@ check "invitado: lee solo dentro de la carpeta del tema, sin consola" 'grep -qx 
 check "invitado: las exclusiones son reglas deny" 'jq -e ".permissions.deny | (index(\"Read(./secrets/**)\") != null) and (index(\"Read(./data)\") != null)" "$T/call.settings" >/dev/null' "$(cat "$T/call.settings" 2>/dev/null)"
 check "invitado: el agente recibe su prompt y sus reglas de acceso" 'grep -q "persona de afuera" "$T/call.args" && grep -q "^- secrets$" "$T/call.args"'
 check "invitado: git por MCP, en modo invitado y con las exclusiones" 'cf=$(ls "$T"/state-relay/archive/*/git.conf | tail -1); grep -qx "mode guest" "$cf" && grep -qx "ignore secrets" "$cf" && jq -e ".mcpServers.a2a.args[0] | endswith(\"tools-mcp.ts\")" "$(dirname "$cf")/mcp.json" >/dev/null' "git.conf o mcp.json de la última pregunta"
+check "el agente arranca sin el contexto personal del dueño (--restricted) y en stream-json" 'grep -qx -- "--restricted" "$T/call.args" && grep -qx "stream-json" "$T/call.args"'
+la=$(ls -d "$T"/state-relay/archive/*/ | tail -1)
+check "auditoría: run.json con costo y turnos, y la conversación comprimida" 'jq -e ".total_cost_usd == 0.012 and .num_turns == 2 and (has(\"result\") | not)" "$la/run.json" >/dev/null && gzip -dc "$la/transcript.jsonl.gz" | grep -q tool_use && [[ $(cat "$la/answer.md") == "respuesta real" ]]' "$(ls "$la")"
+o=$("$A" rate "$id" 4 "le faltó un ejemplo"); check "rate: quien preguntó califica la respuesta" '[[ $o == *"→ 4/5"* ]]' "$o"
+o=$("$A" rate "$id" 9 2>&1); rc=$?; check "rate: fuera de 1 a 5, error de uso" '[[ $rc == 2 ]]' "rc=$rc $o"
+o=$(A2A_STATE="$T/state-relay" "$A" audit --jsonl 2>"$T/audit.err")
+check "audit --jsonl: junta la nota del relé con el archivo local" 'jq -s -e --arg id "$id" --arg la "$(basename "$la")" "(map(select(.id == \$id))[0] | .rating == 4 and .rating_note == \"le faltó un ejemplo\") and (map(select(.id == \$la))[0] | .cost_usd == 0.012 and .files_read == [\"README.md\"] and .from == \"ana\")" <<<"$o" >/dev/null' "$(head -c 600 <<<"$o") $(cat "$T/audit.err")"
+o=$(A2A_STATE="$T/state-relay" "$A" audit 2>&1)
+check "audit: tabla y resumen con la nota" '[[ $o == *"preguntas en 30 días"* && $o == *"promedio 4.0/5"* ]]' "$o"
+o=$(A2A_STATE="$T/state-relay" "$A" audit "$(basename "$la")" 2>&1)
+check "audit <id>: detalle con herramientas y archivo" '[[ $o == *"Read README.md"* && $o == *"USD 0.012"* ]]' "$o"
 kill $RELAY_PID 2>/dev/null
 
 # --- a2a-git: git de solo lectura del agente que contesta ------------------

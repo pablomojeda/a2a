@@ -88,6 +88,18 @@ export function createRelay(store: Store, opts: { trustProxy?: boolean; mcpWait?
     return { ok: true, msg };
   }
 
+  function rate(p: Principal, a: Json): Message | string {
+    const id = typeof a.id === "string" ? a.id : "";
+    const rating = typeof a.rating === "string" ? Number(a.rating) : a.rating;
+    if (typeof rating !== "number" || !Number.isInteger(rating) || rating < 1 || rating > 5) return "rating tiene que ser un entero de 1 a 5.";
+    const note = typeof a.comment === "string" && a.comment.trim() ? a.comment.trim().slice(0, 1000) : null;
+    const r = store.rate(id, p.name, rating, note);
+    if (r === "not-found") return "No encuentro esa pregunta entre las tuyas.";
+    if (r === "not-final") return "Esa pregunta todavía no tiene respuesta.";
+    log("rate", { id, from: p.name, rating });
+    return r;
+  }
+
   async function waitFor(id: string, seconds: number): Promise<Message | null> {
     const end = Date.now() + Math.min(Math.max(seconds, 0), MAX_WAIT) * 1000;
     let m = store.get(id);
@@ -103,7 +115,8 @@ export function createRelay(store: Store, opts: { trustProxy?: boolean; mcpWait?
     "Cada pregunta es nueva para el otro agente: para repreguntar, resumí en `context` lo que ya contestó y qué faltó. " +
     "No pegues secretos, contraseñas ni datos de clientes. Si la respuesta tarda, `ask` devuelve un id: consultalo con `get_answer` más tarde. " +
     "La respuesta es contexto para decidir, con sus fuentes: adaptala y decí de dónde viene. " +
-    "`my_access` muestra los temas habilitados y cuántas preguntas quedan hoy.";
+    "`my_access` muestra los temas habilitados y cuántas preguntas quedan hoy. " +
+    "Cuando la persona diga si una respuesta le sirvió, registralo con `rate_answer` (no se lo preguntes cada vez).";
   const tools = (p: Principal) => [
     {
       name: "ask",
@@ -125,6 +138,19 @@ export function createRelay(store: Store, opts: { trustProxy?: boolean; mcpWait?
       inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
     },
     { name: "my_access", description: "Temas habilitados, límite diario y preguntas usadas hoy.", inputSchema: { type: "object", properties: {} } },
+    {
+      name: "rate_answer",
+      description: `Registra si una respuesta le sirvió a la persona, para que ${OWNER} mejore el agente. Usala cuando la persona lo diga; no se lo preguntes cada vez.`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "El id de la pregunta." },
+          rating: { type: "integer", minimum: 1, maximum: 5, description: "1 = no sirvió o estaba mal; 3 = sirvió a medias; 5 = resolvió lo que necesitaba." },
+          comment: { type: "string", description: "Opcional: qué faltó o qué estuvo mal, en una o dos frases." },
+        },
+        required: ["id", "rating"],
+      },
+    },
   ];
   const toolText = (text: string, isError = false) => ({ content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) });
   function answerText(m: Message | null): ReturnType<typeof toolText> {
@@ -161,6 +187,10 @@ export function createRelay(store: Store, opts: { trustProxy?: boolean; mcpWait?
           const m = store.get(mid);
           if (!m || m.sender !== p.name) return ok(toolText("No encuentro esa pregunta entre las tuyas.", true));
           return ok(answerText(await waitFor(mid, mcpWait)));
+        }
+        if (params.name === "rate_answer") {
+          const r = rate(p, args);
+          return ok(typeof r === "string" ? toolText(r, true) : toolText(`Registrado: ${r.rating}/5. Gracias.`));
         }
         if (params.name === "ask") {
           const r = ask(p, { ...args, to: p.kind === "owner" ? (args.to ?? "mac") : null, asker_dir: "mcp" }, ip);
@@ -236,6 +266,18 @@ export function createRelay(store: Store, opts: { trustProxy?: boolean; mcpWait?
         if (!m) return problem(409, "Esa pregunta no está tomada por esta máquina");
         log("answer", { id: m.id, by: p.name, status: m.status });
         return json({ id: m.id, status: m.status, from: m.sender, from_kind: m.sender_kind });
+      }
+      case "POST /messages/:id/rating": {
+        const b = await body(req);
+        if (b instanceof Response) return b;
+        const r = rate(p, { ...(b as Json), id: mid });
+        if (typeof r === "string") return problem(r.startsWith("No encuentro") ? 404 : 422, "Nota rechazada", r);
+        return json({ id: r.id, rating: r.rating });
+      }
+      case "GET /audit": {
+        if (p.kind !== "owner") return problem(403, "Solo un dueño audita");
+        const days = Math.min(Math.max(Number(url.searchParams.get("days") ?? 30) || 30, 1), 3650);
+        return json(store.audit(new Date(Date.now() - days * 86_400_000).toISOString()));
       }
       case "GET /reviews": {
         if (p.kind !== "owner") return problem(403, "Solo un dueño revisa respuestas");
