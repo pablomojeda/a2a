@@ -139,6 +139,11 @@ check "invitado: git por MCP, en modo invitado y con las exclusiones" 'cf=$(ls "
 check "el agente arranca sin el contexto personal del dueño (--restricted) y en stream-json" 'grep -qx -- "--restricted" "$T/call.args" && grep -qx "stream-json" "$T/call.args"'
 la=$(ls -d "$T"/state-relay/archive/*/ | tail -1)
 check "auditoría: run.json con costo y turnos, y la conversación comprimida" 'jq -e ".total_cost_usd == 0.012 and .num_turns == 2 and (has(\"result\") | not)" "$la/run.json" >/dev/null && gzip -dc "$la/transcript.jsonl.gz" | grep -q tool_use && [[ $(cat "$la/answer.md") == "respuesta real" ]]' "$(ls "$la")"
+printf 'relay %s %s\nmax_chars 20\n' "$URL" "$T/laptop.token" >"$T/client-tope.conf"
+o=$(A2A_CLIENT_CONF="$T/client-tope.conf" "$A" ask mac --scope proyecto --no-wait --context "$(printf 'x%.0s' {1..30})" "corta" 2>&1); rc=$?
+check "max_chars de client.conf: el contexto largo no sale" '[[ $rc == 2 && $o == *"max_chars"* ]]' "rc=$rc $o"
+o=$(A2A_CLIENT_CONF="$T/client-tope.conf" "$A" ask mac --scope proyecto --no-wait "corta" 2>&1); rc=$?
+check "max_chars de client.conf: lo corto sale" '[[ $rc == 0 ]]' "rc=$rc $o"
 o=$("$A" rate "$id" 4 "le faltó un ejemplo"); check "rate: quien preguntó califica la respuesta" '[[ $o == *"→ 4/5"* ]]' "$o"
 o=$("$A" rate "$id" 9 2>&1); rc=$?; check "rate: fuera de 1 a 5, error de uso" '[[ $rc == 2 ]]' "rc=$rc $o"
 o=$(A2A_STATE="$T/state-relay" "$A" audit --jsonl 2>"$T/audit.err")

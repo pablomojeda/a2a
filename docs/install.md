@@ -177,7 +177,7 @@ Registros, en `~/.local/state/a2a/`:
 ## 5. Cliente (las máquinas del dueño)
 
 1. `ln -s ~/work/a2a/a2a ~/bin/a2a`.
-2. `~/.config/a2a/client.conf`, con la línea `relay https://<dominio> ~/.config/a2a/tokens/yo`.
+2. `~/.config/a2a/client.conf`, con la línea `relay https://<dominio> ~/.config/a2a/tokens/yo`. Opcional: `max_chars 4000` pone un tope a la pregunta y al contexto que salen de esa máquina (por ejemplo, una con código de un cliente).
 
 Comandos:
 - `a2a ask mac --scope <tema> --context "…" "pregunta"`

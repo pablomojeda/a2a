@@ -8,6 +8,7 @@
 #   a2a rate <id> <1-5> ["comentario"]  si la respuesta te sirvió (queda para la auditoría)
 #   a2a audit [--days N] [--from quien] [--jsonl] [<id>]  calidad de las respuestas (en la máquina que contesta)
 # Con relé (~/.config/a2a/client.conf: «relay <url> <archivo del token>»), todo va por HTTPS al relé.
+# «max_chars N» en client.conf: tope de la pregunta y del contexto en esta máquina (para que no salga código de acá).
 # Sin relé, v1: la pregunta queda en un buzón local y la Mac pasa a buscarla por SSH.
 # --context: qué estás haciendo y para qué lo necesitás; quien contesta lo lee como dato.
 # Salida: 0 respuesta, 3 retenida/rechazada/error, 4 todavía sin respuesta, 2 error de uso.
@@ -22,6 +23,8 @@ RELAY_URL=""; RELAY_TOKEN_FILE=""
 if [[ -f $CLIENT_CONF ]]; then
   read -r _ RELAY_URL RELAY_TOKEN_FILE < <(awk '$1=="relay" {print; exit}' "$CLIENT_CONF") || true
   RELAY_URL=${RELAY_URL%/}; RELAY_TOKEN_FILE=${RELAY_TOKEN_FILE/#\~/$HOME}
+  CONF_MAX=$(awk '$1=="max_chars" {print $2; exit}' "$CLIENT_CONF")
+  [[ -z $CONF_MAX || $CONF_MAX =~ ^[0-9]+$ ]] || die "max_chars en $CLIENT_CONF tiene que ser un número"
 fi
 relay() { # <método> <ruta> [cuerpo json por stdin] → cuerpo; sale 2 si no hay conexión
   local tok out code
@@ -83,6 +86,9 @@ case $cmd in
     if command -v gitleaks >/dev/null; then
       printf '%s\n%s' "$q" "$ctx" | gitleaks stdin --no-banner --log-level error >/dev/null 2>&1 \
         || die "la pregunta o el contexto parecen tener un secreto; sacalo y volvé a preguntar"
+    fi
+    if [[ -n ${CONF_MAX:-} ]]; then
+      (( ${#q} <= CONF_MAX && ${#ctx} <= CONF_MAX )) || die "la pregunta o el contexto pasan de $CONF_MAX caracteres (max_chars de esta máquina): preguntá por el concepto, sin pegar código ni datos de acá"
     fi
     if [[ -n $RELAY_URL ]]; then
       m=$(jq -n --arg to "$to" --arg scope "$scope" --arg q "$q" --arg ctx "$ctx" --arg dir "$(basename "$PWD")" \
@@ -159,6 +165,6 @@ case $cmd in
     self=$0
     while [[ -L $self ]]; do l=$(readlink "$self"); [[ $l == /* ]] && self=$l || self=$(dirname "$self")/$l; done
     exec bun "$(cd "$(dirname "$self")" && pwd)/audit.ts" "$@" ;;
-  ""|help|-h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
+  ""|help|-h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "comando desconocido: $cmd (a2a help)" ;;
 esac
