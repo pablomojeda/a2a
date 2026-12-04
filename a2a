@@ -9,7 +9,7 @@
 # Sin relé, v1: la pregunta queda en un buzón local y la Mac pasa a buscarla por SSH.
 # --context: qué estás haciendo y para qué lo necesitás; quien contesta lo lee como dato.
 # Salida: 0 respuesta, 3 retenida/rechazada/error, 4 todavía sin respuesta, 2 error de uso.
-# Fuente: ~/work/assistant/a2a/ (Mac). Diseño: ~/docs/setup/agent-architecture.md (sección a2a).
+# Fuente y guía: https://github.com/pablomojeda/a2a
 set -euo pipefail
 A2A_HOME=${A2A_HOME:-$HOME/.local/share/a2a}
 CLIENT_CONF=${A2A_CLIENT_CONF:-$HOME/.config/a2a/client.conf}

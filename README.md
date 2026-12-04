@@ -95,4 +95,4 @@ Seguridad del lado que contesta:
 - **Invitados:** leen solo la carpeta del tema, menos lo excluido (reglas `deny` y, además, en el prompt), y ven solo hash, fecha y título de los commits.
 - **Filtros:** cada respuesta pasa por gitleaks; las de invitados, también por un filtro de IPs, correos, hosts internos y patrones propios.
 
-Instalación y operación: [docs/install.md](docs/install.md). Configuración de ejemplo: [`examples/`](examples/). Pruebas: `bun test` (relé) y `bash test/a2a.test.sh` (cliente, courier, permisos y herramientas; sin red ni Claude).
+Instalación y operación: [docs/install.md](docs/install.md). Empieza con una prueba en local de 10 minutos, sin dominio. Después sigue el relé, con Docker y caddy-docker-proxy o con systemd y Caddy; el courier, en macOS o Linux; el cliente, y una prueba de punta a punta. Configuración de ejemplo: [`examples/`](examples/). Pruebas: `bun test` (relé) y `bash test/a2a.test.sh` (cliente, courier, permisos y herramientas; sin red ni Claude).

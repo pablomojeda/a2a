@@ -1,0 +1,31 @@
+# Ejemplo: el relé sin Docker, como servicio de systemd (Linux), detrás de un proxy HTTPS (examples/Caddyfile).
+#   sudo useradd --system --home-dir /var/lib/a2a --shell /usr/sbin/nologin a2a
+#   sudo install -m 755 ~/.bun/bin/bun /usr/local/bin/bun       # bun fuera de /home: el servicio no ve /home
+#   sudo git clone https://github.com/pablomojeda/a2a /srv/a2a
+#   sudo cp examples/a2a-relay.service /etc/systemd/system/ && sudo systemctl enable --now a2a-relay
+[Unit]
+Description=a2a relé
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=a2a
+Group=a2a
+WorkingDirectory=/srv/a2a/relay
+ExecStart=/usr/local/bin/bun server.ts
+Environment=A2A_HOST=127.0.0.1 PORT=8080 A2A_TRUST_PROXY=1
+Environment=A2A_DB=/var/lib/a2a/a2a.db
+Environment="A2A_OWNER=Ana"
+StateDirectory=a2a
+StateDirectoryMode=0700
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+CapabilityBoundingSet=
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

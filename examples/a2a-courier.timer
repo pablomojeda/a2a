@@ -1,0 +1,11 @@
+# Lanza a2a-courier.service 20 s después de que termina la vuelta anterior (nunca dos a la vez).
+[Unit]
+Description=a2a courier cada 20 s
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=20s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,12 @@
+# Ejemplo: el relé sin Docker, detrás de un Caddy común en la misma máquina (https://caddyserver.com).
+# Caddy saca el certificado solo; el relé escucha en 127.0.0.1:8080 (A2A_HOST, ver a2a-relay.service).
+a2a.example.dev {
+	reverse_proxy 127.0.0.1:8080
+	log {
+		output file /var/log/caddy/a2a-access.log
+		# /mcp/<token> lleva la clave en la ruta: el registro de acceso la tapa.
+		format filter {
+			request>uri regexp ^/mcp/[^/?]+ /mcp/***
+		}
+	}
+}

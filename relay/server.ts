@@ -261,7 +261,8 @@ export function createRelay(store: Store, opts: { trustProxy?: boolean; mcpWait?
 if (import.meta.main) {
   const store = new Store(process.env.A2A_DB ?? "data/a2a.db");
   const relay = createRelay(store, { trustProxy: process.env.A2A_TRUST_PROXY === "1" });
-  const server = Bun.serve({ port: Number(process.env.PORT ?? 8080), idleTimeout: 120, fetch: (req, srv) => relay.handle(req, srv) });
+  // A2A_HOST=127.0.0.1 sin Docker: que solo el proxy HTTPS de la misma máquina llegue al relé.
+  const server = Bun.serve({ hostname: process.env.A2A_HOST ?? "0.0.0.0", port: Number(process.env.PORT ?? 8080), idleTimeout: 120, fetch: (req, srv) => relay.handle(req, srv) });
   setInterval(() => { const n = store.purge(); if (n) log("purge", { n }); }, 3600_000);
-  log("listen", { port: server.port });
+  log("listen", { host: server.hostname, port: server.port });
 }

@@ -1,0 +1,12 @@
+# Ejemplo: el courier en Linux, como servicio de usuario de systemd que lanza a2a-courier.timer cada 20 s.
+#   mkdir -p ~/.config/systemd/user && cp examples/a2a-courier.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now a2a-courier.timer
+#   loginctl enable-linger "$USER"      # que corra también sin una sesión abierta
+# Registros: journalctl --user -u a2a-courier (y ~/.local/state/a2a/log.tsv).
+[Unit]
+Description=a2a courier: contesta las preguntas del relé
+
+[Service]
+Type=oneshot
+ExecStart=%h/work/a2a/a2a-courier
+Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
